@@ -3416,6 +3416,19 @@ def export_uuid_to_reactome_mapping(
     logger.info(f"Exported UUID to Reactome stable ID mapping with {len(mapping_df)} entries")
 
 
+def _copy_writes(written_stids, entity: str) -> bool:
+    """A reaction copy writes `entity`: one of its output nodes is the entity, a variant of it, or (for a set) one
+    of its members or a variant of one."""
+    from src import variant_keys as vk
+    owners = {entity}
+    try:
+        if vk.is_set(entity):
+            owners |= set(vk.flat_members(entity))
+    except Exception:
+        pass
+    return any(vk.variant_parts(w)[0] in owners for w in written_stids if w)
+
+
 def export_entity_reaction_proxy_mapping(
     pathway_logic_network: pd.DataFrame,
     reaction_id_map: pd.DataFrame,
@@ -3468,6 +3481,7 @@ def export_entity_reaction_proxy_mapping(
 
     # stable_id of every entity directly addressable in the mapping.
     present_stids: Set[str] = set()
+    uuid_keyed = True
     if reactome_id_to_uuid:
         sample_key = next(iter(reactome_id_to_uuid.keys()))
         uuid_keyed = '-' in str(sample_key)
@@ -3494,6 +3508,18 @@ def export_entity_reaction_proxy_mapping(
     # entity stId -> {'output': [reaction stIds], 'input': [reaction stIds]}
     entity_reactions = get_pathway_entity_reactions(pathway_id, list(missing))
 
+    # deltasignal specs/186 amendment 2: under LNG_GENE_PRODUCT_BINDING a copy writes only the outputs its gene
+    # encodes, so a producing copy proxies a species only when it writes that species (the entity, a variant of
+    # it, or a member of it). Before, every copy wrote every output and the filter changes nothing.
+    writes: Optional[Dict[str, Set[str]]] = None
+    if env_flag("LNG_GENE_PRODUCT_BINDING"):
+        uuid_to_stid = {str(k): str(v) for k, v in reactome_id_to_uuid.items()} if uuid_keyed else \
+            {str(v): str(k) for k, v in reactome_id_to_uuid.items()}
+        writes = {}
+        out_edges = pathway_logic_network[pathway_logic_network['edge_type'] == 'output']
+        for src, tgt in zip(out_edges['source_id'], out_edges['target_id']):
+            writes.setdefault(str(src), set()).add(uuid_to_stid.get(str(tgt), ''))
+
     rows: List[Dict[str, str]] = []
     for entity_stid in missing:
         roles = entity_reactions.get(entity_stid, {})
@@ -3502,6 +3528,9 @@ def export_entity_reaction_proxy_mapping(
             proxy_uuids: List[str] = []
             for rxn_stid in roles.get(rel_key, []):
                 proxy_uuids.extend(reaction_stid_to_uuids.get(str(rxn_stid), []))
+            if writes is not None and role_name == 'producing' and proxy_uuids:
+                kept = [u for u in proxy_uuids if _copy_writes(writes.get(u, ()), str(entity_stid))]
+                proxy_uuids = kept or proxy_uuids      # no copy names it: keep them all, as before
             if proxy_uuids:
                 for puuid in dict.fromkeys(proxy_uuids):  # de-dup, keep order
                     rows.append({'entity_stable_id': str(entity_stid),

@@ -84,3 +84,11 @@ def test_the_gene_set_is_never_pooled_past_the_cap(world):
     choices, pooled, step = ve.capped_fallback(p, 3)                 # 4 copies > 3
     assert "GENES" not in pooled and pooled == {"REGSET"} and step == 1
     assert sorted(c["GENES"] for c in choices) == ["gA", "gB"]
+
+
+def test_a_copy_proxies_only_the_species_it_writes(world):
+    from src import logic_network_generator as lng
+    assert lng._copy_writes({"pA"}, "PSET")                       # a member of the set
+    assert not lng._copy_writes({"pC"}, "PSET")
+    assert lng._copy_writes({"CPLX::variant::CSET=pC"}, "CPLX")   # a variant of the complex
+    assert not lng._copy_writes({"", "pD"}, "CPLX")
