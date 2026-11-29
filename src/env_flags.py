@@ -28,6 +28,7 @@ BOOL_FLAGS = {
     "LNG_DIAGRAM_SET_MEMBER": False,
     "LNG_DIAGRAM_SUBPATHWAYS": False,  # deltasignal specs/070
     "LNG_EMIT_ONE_SIDED": True,
+    "LNG_GENE_PRODUCT_BINDING": False,   # deltasignal specs/186 amendment 2: a gene of a gene set makes its own product only
     "LNG_HANDOFF_EDGES": False,
     "LNG_PATHOGEN_PROTEIN": True,   # default since deltasignal specs/048 amendment 2 (arm pathp: exp +7, held-out +1, 0 broken)
     "LNG_POOL_JOIN_MEMBERS": False,   # deltasignal specs/048 lever B1
