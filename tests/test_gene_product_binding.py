@@ -21,6 +21,8 @@ def world(monkeypatch):
                        gene_names=lambda s: (s in GENES, GENES.get(s) or PRODUCTS.get(s) or ()))
     vk.reset_caches()
     ve.STATS.clear()
+    ve._sig_cache.clear()
+    monkeypatch.setattr(ve, "_reference_signature", lambda m: (m,))     # no database: each entity is its own reference
     yield
     vk._lookups.clear()
     vk.reset_caches()

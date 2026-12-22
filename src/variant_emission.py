@@ -185,6 +185,8 @@ def _gene_names(entity: str) -> Tuple[bool, Tuple[str, ...]]:
     f = vk._lookups.get("gene_names")
     if f is not None:
         return f(entity)
+    if vk._lookups:          # lookups are stubbed (offline tests) and none names genes: nothing is a gene
+        return (False, ())
     if entity not in _gene_name_cache:
         from src.neo4j_connector import get_graph
         rows = get_graph().run(_GENE_NAME_CYPHER, s=entity).data()
