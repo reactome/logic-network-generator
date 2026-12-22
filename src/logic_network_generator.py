@@ -3512,7 +3512,8 @@ def export_entity_reaction_proxy_mapping(
     # encodes, so a producing copy proxies a species only when it writes that species (the entity, a variant of
     # it, or a member of it). Before, every copy wrote every output and the filter changes nothing.
     writes: Optional[Dict[str, Set[str]]] = None
-    if env_flag("LNG_GENE_PRODUCT_BINDING"):
+    # A frame without edge types (the unit fixtures) says nothing about what a copy writes: no filter then.
+    if env_flag("LNG_GENE_PRODUCT_BINDING") and 'edge_type' in pathway_logic_network.columns:
         uuid_to_stid = {str(k): str(v) for k, v in reactome_id_to_uuid.items()} if uuid_keyed else \
             {str(v): str(k) for k, v in reactome_id_to_uuid.items()}
         writes = {}

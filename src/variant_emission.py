@@ -242,24 +242,24 @@ def gene_product_map(parts: dict) -> Optional[Tuple[str, Dict[str, Dict[str, Lis
         enc: Dict[str, List[Tuple[Optional[str], str]]] = defaultdict(list)
         if vk.is_set(o):
             for m in vk.flat_members(o):
-                g = gene_of(m)
-                if g:
-                    enc[g].append((o, m))
+                gname = gene_of(m)
+                if gname:
+                    enc[gname].append((o, m))
         elif vk.is_complex(o) and not vk.is_capped(o):
             for c in vk._components(o):
                 if vk.is_set(c):
                     for m in vk.flat_members(c):
-                        g = gene_of(m)
-                        if g:
-                            enc[g].append((c, m))
+                        gname = gene_of(m)
+                        if gname:
+                            enc[gname].append((c, m))
                 else:
-                    g = gene_of(c)
-                    if g:
-                        enc[g].append((None, c))
+                    gname = gene_of(c)
+                    if gname:
+                        enc[gname].append((None, c))
         else:
-            g = gene_of(o)
-            if g:
-                enc[g].append((None, o))
+            gname = gene_of(o)
+            if gname:
+                enc[gname].append((None, o))
         if enc:
             mapped[o] = dict(enc)
     if not mapped:
