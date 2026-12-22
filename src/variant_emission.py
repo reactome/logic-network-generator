@@ -171,8 +171,152 @@ def bind_output_slots(input_side: Set[str], output_slots: Set[str]) -> Dict[str,
     return bound
 
 
+OMIT = "__omit_outputs__"     # a choice's outputs NOT written by its copy (deltasignal specs/186 amendment 2)
+_gene_name_cache: Dict[str, Tuple[bool, Tuple[str, ...]]] = {}
+_GENE_NAME_CYPHER = """
+MATCH (e:DatabaseObject {stId: $s})-[:referenceEntity]->(r)
+RETURN labels(r) AS labels, r.geneName AS names
+"""
+
+
+def _gene_names(entity: str) -> Tuple[bool, Tuple[str, ...]]:
+    """(is a gene, gene names with the primary one first) of a sequence entity, read from its reference entity;
+    (False, ()) for anything without one (a complex, a set, a small molecule)."""
+    f = vk._lookups.get("gene_names")
+    if f is not None:
+        return f(entity)
+    if vk._lookups:          # lookups are stubbed (offline tests) and none names genes: nothing is a gene
+        return (False, ())
+    if entity not in _gene_name_cache:
+        from src.neo4j_connector import get_graph
+        rows = get_graph().run(_GENE_NAME_CYPHER, s=entity).data()
+        if not rows or not rows[0]["names"]:
+            _gene_name_cache[entity] = (False, ())
+        else:
+            _gene_name_cache[entity] = ("ReferenceDNASequence" in (rows[0]["labels"] or []),
+                                        tuple(str(n).upper() for n in rows[0]["names"]))
+    return _gene_name_cache[entity]
+
+
+def gene_product_map(parts: dict) -> Optional[Tuple[str, Dict[str, Dict[str, List[Tuple[Optional[str], str]]]], List[str]]]:
+    """LNG_GENE_PRODUCT_BINDING (deltasignal specs/186 amendment 2): the gene-set shape of a reaction.
+
+    "Expression of IFNG-stimulated genes" (R-HSA-1031716) has ONE input, a set of 74 genes, and 15 outputs: their
+    products as sets, single proteins and one complex. Slots are bound by reference entity, and a gene (ENSEMBL) and
+    its protein (UniProt) have different ones, so every gene made every product. Both carry the gene's name.
+
+    Returns (gene slot, {output: {gene member: [(slot or None, the output member it encodes)]}}, genes with a
+    product), or None when the reaction is not of this shape: exactly one input that is a set of two or more genes,
+    and at least one output holding a product of one of them. An output is a product of a gene when it is that
+    gene's sequence entity, a set holding it, or a complex with it as a component or as a member of one of its
+    sets. A product's gene is found by its primary name among the genes' names, then by the gene's primary name
+    among the product's names; a name two genes of the set share pairs nothing. An output no gene of the set
+    encodes is left out of the map and written by every copy, as before."""
+    slots = []
+    for p in parts["in"]:
+        if vk.is_set(p):
+            ms = vk.flat_members(p)
+            if len(ms) >= 2 and all(_gene_names(m)[0] for m in ms):
+                slots.append(p)
+    if len(slots) != 1:
+        return None
+    u = slots[0]
+    by_any: Dict[str, Optional[str]] = {}
+    primary: Dict[str, str] = {}
+    for g in vk.flat_members(u):
+        names = _gene_names(g)[1]
+        if names:
+            primary[g] = names[0]
+        for n in names:
+            by_any[n] = g if n not in by_any else None          # None: shared by two genes
+
+    def gene_of(m: str) -> Optional[str]:
+        is_gene, names = _gene_names(m)
+        if is_gene or not names:
+            return None
+        if by_any.get(names[0]):
+            return by_any[names[0]]
+        hits = {g for g, pn in primary.items() if pn in names}
+        return hits.pop() if len(hits) == 1 else None
+
+    mapped: Dict[str, Dict[str, List[Tuple[Optional[str], str]]]] = {}
+    for o in parts["out"]:
+        enc: Dict[str, List[Tuple[Optional[str], str]]] = defaultdict(list)
+        if vk.is_set(o):
+            for m in vk.flat_members(o):
+                gname = gene_of(m)
+                if gname:
+                    enc[gname].append((o, m))
+        elif vk.is_complex(o) and not vk.is_capped(o):
+            for c in vk._components(o):
+                if vk.is_set(c):
+                    for m in vk.flat_members(c):
+                        gname = gene_of(m)
+                        if gname:
+                            enc[gname].append((c, m))
+                else:
+                    gname = gene_of(c)
+                    if gname:
+                        enc[gname].append((None, c))
+        else:
+            gname = gene_of(o)
+            if gname:
+                enc[gname].append((None, o))
+        if enc:
+            mapped[o] = dict(enc)
+    if not mapped:
+        return None
+    return u, mapped, sorted({g for enc in mapped.values() for g in enc})
+
+
+def _gene_product_choices(parts: dict, limit: int, gp) -> Tuple[List[Dict[str, str]], bool]:
+    """One copy per gene that has a product (times the choices of every other participant, and of the slots of
+    its own outputs that the gene does not fix): the copy reads that gene and writes only the outputs it encodes,
+    plus the outputs the map leaves out."""
+    u, mapped, genes = gp
+    rest = [p for p in list(parts["in"]) + parts["cat"] + parts["pos"] + parts["neg"] if p != u]
+    result: List[Dict[str, str]] = []
+    seen: Set[frozenset] = set()
+    for base in vk.reaction_choices(rest, limit=limit + 1):
+        for g in genes:
+            start = dict(base)
+            start[u] = g
+            kept = [o for o in parts["out"] if o not in mapped or g in mapped[o]]
+            omit = [o for o in parts["out"] if o in mapped and g not in mapped[o]]
+            if omit:
+                start[OMIT] = "|".join(sorted(omit))
+            # each slot the gene's product sits in: one alternative per member it encodes there
+            fixed: Dict[str, List[str]] = defaultdict(list)
+            for o in kept:
+                for slot, m in mapped.get(o, {}).get(g, []):
+                    if slot is not None and m not in fixed[slot]:
+                        fixed[slot].append(m)
+            pending = [start]
+            for slot in sorted(fixed):
+                pending = [{**c, slot: m} for c in pending for m in sorted(fixed[slot])]
+            while pending:
+                cur = pending.pop()
+                extra = _open_slots(kept, cur)
+                if extra:
+                    pending.extend({**cur, **more} for more in vk.reaction_choices(extra, limit=limit + 1))
+                else:
+                    key = frozenset(cur.items())
+                    if key not in seen:
+                        seen.add(key)
+                        result.append(cur)
+                if len(result) + len(pending) > limit:
+                    return result + pending, True
+    STATS["gene_product_reactions"] += 1
+    STATS["gene_product_unmapped_outputs"] += len(parts["out"]) - len(mapped)
+    return result, False
+
+
 def _choices(parts: dict, limit: int) -> Tuple[List[Dict[str, str]], bool]:
     """All copies of one reaction (choices), and whether the cap was hit."""
+    if env_flag("LNG_GENE_PRODUCT_BINDING"):
+        gp = gene_product_map(parts)
+        if gp is not None:
+            return _gene_product_choices(parts, limit, gp)
     input_side = list(parts["in"]) + parts["cat"] + parts["pos"] + parts["neg"]
     outputs = list(parts["out"])
     in_slots, out_slots = _slots_of(input_side), _slots_of(outputs)
@@ -328,6 +472,10 @@ def capped_fallback(parts: dict, limit: int) -> Tuple[List[Optional[Dict[str, st
         out_slots |= deep_slots(o)
     bound = bind_output_slots(_slots_of(inside), _slots_of(outputs))
     reach = out_slots | {u for (u, _) in bound.values()}
+    if env_flag("LNG_GENE_PRODUCT_BINDING"):
+        gp = gene_product_map(parts)
+        if gp is not None:
+            reach |= {gp[0]}
     slots = {x: deep_slots(x) for x in inside}
     # Step 1 pools only participants that share no slot with a kept one:
     # pooling A while a kept B fixes A's slot S would let each copy read every
@@ -396,8 +544,10 @@ def build_variant_reactions(graph, reaction_ids: Sequence[str]
             outs: Counter = Counter()
             for e, n in parts["in"].items():
                 ins[name(e)] += n
+            omitted = set((sig or {}).get(OMIT, "").split("|")) - {""}
             for e, n in parts["out"].items():
-                outs[name(e, output=True)] += n
+                if e not in omitted:
+                    outs[name(e, output=True)] += n
             rows.append({"uid": uid, "reactome_id": rx, "input_hash": None, "output_hash": None})
             vr_entities[uid] = (sorted(ins), sorted(outs), dict(ins), dict(outs))
             for lst, target in ((parts["cat"], cat_rows), (parts["neg"], neg_rows), (parts["pos"], pos_rows)):
